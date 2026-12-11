@@ -97,12 +97,14 @@ pub fn Path::Path(input : String) -> Path {
 /// UNC's server and share belong to the root, not to the relative components.
 fn Path::from_verbatim(input : String) -> Path {
   let (prefix, relative) = input.split_once("/").unwrap_or((input[:], ""))
-  let (root, relative) = if prefix.equal_ignore_ascii_case("UNC") &&
-    relative.split_once("/") is Some((server, tail)) {
+  let (root, relative) = {
+    guard prefix.equal_ignore_ascii_case("UNC") else {
+      (prefix.to_owned(), relative)
+    }
+    let parts = relative.split_once("/")
+    guard parts is Some((server, tail)) else { (prefix.to_owned(), relative) }
     let (share, relative) = tail.split_once("/").unwrap_or((tail, ""))
     ("\{prefix}/\{server}/\{share}", relative)
-  } else {
-    (prefix.to_owned(), relative)
   }
   Path::from_parts(
     Verbatim(root, has_separator=input.has_prefix(root + "/")),
@@ -168,13 +170,16 @@ fn normalize_components(path : String, rooted : Bool) -> String {
 
 ///|
 fn Path::from_parts(root : PathRoot, relative : String) -> Path {
-  if root is Verbatim(_, ..) {
-    { root, relative, }
-  } else {
-    let rooted = !(root is (Relative | DriveRelative(_))) ||
-      relative.has_prefix("/")
-    { root, relative: normalize_components(relative, rooted), }
-  }
+  guard !(root is Verbatim(_, ..)) else { return { root, relative, } }
+  let rooted = !(root is (Relative | DriveRelative(_))) ||
+    relative.has_prefix("/")
+  { root, relative: normalize_components(relative, rooted), }
+}
+
+///|
+fn component_prefix(path : String) -> String {
+  guard !path.is_empty() && !path.has_suffix("/") else { return path }
+  path + "/"
 }
 
 ///|
@@ -186,16 +191,11 @@ pub fn Path::join(self : Path, other : Path) -> Path {
   let left = self.relative
   let right = other.relative
   guard !right.is_empty() else { return self }
-  let relative = if left.is_empty() || left.has_suffix("/") {
-    left + right
-  } else {
-    left + "/" + right
+  let root = match self.root {
+    Verbatim(root, ..) => Verbatim(root, has_separator=true)
+    root => root
   }
-  match self.root {
-    Verbatim(root, ..) =>
-      Path::from_parts(Verbatim(root, has_separator=true), relative)
-    root => Path::from_parts(root, relative)
-  }
+  Path::from_parts(root, component_prefix(left) + right)
 }
 
 ///|
@@ -241,7 +241,8 @@ fn Path::resolve_relative(self : Path, other : Path) -> Path {
   guard self.root is Verbatim(_, ..) else { return self / other }
   for base = self, tail = other.relative[:] {
     guard tail != ".." else { break base.dirname() }
-    guard tail.strip_prefix("../") is Some(rest) else {
+    let rest = tail.strip_prefix("../")
+    guard rest is Some(rest) else {
       break base.join({ ..other, relative: tail.to_owned(), })
     }
     continue base.dirname(), rest
@@ -274,9 +275,8 @@ pub fn Path::basename(self : Path) -> String {
 ///|
 fn split_extension(path : Path) -> (StringView, StringView) {
   let name = basename_view(path)
-  guard name != ".." && name.rev_find(".") is Some(i) && i > 0 else {
-    return (name, "")
-  }
+  let dot = name.rev_find(".")
+  guard name != ".." && dot is Some(i) && i > 0 else { return (name, "") }
   (name[:i], name[i:])
 }
 

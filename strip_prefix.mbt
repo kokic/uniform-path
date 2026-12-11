@@ -18,18 +18,13 @@ pub fn Path::strip_prefix(self : Path, base : Path) -> Path? {
   guard self.relative != prefix else {
     return Some({ root: Relative, relative: "", })
   }
-  let prefix = {
-    guard !prefix.is_empty() && !prefix.has_suffix("/") else { prefix }
-    prefix + "/"
-  }
-  let suffix = self.relative.strip_prefix(prefix)
+  let suffix = self.relative.strip_prefix(component_prefix(prefix))
   guard suffix is Some(rest) && !rest.is_empty() else { return None }
   let relative = rest.to_owned()
-  if self.root is Verbatim(_, ..) {
-    let result = Path::from_parts(Relative, relative)
-    guard result.relative == relative else { return None }
-    Some(result)
-  } else {
-    Some({ root: Relative, relative, })
+  guard self.root is Verbatim(_, ..) else {
+    return Some({ root: Relative, relative, })
   }
+  let result = Path::from_parts(Relative, relative)
+  guard result.relative == relative else { return None }
+  Some(result)
 }
