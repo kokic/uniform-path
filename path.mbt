@@ -2,6 +2,7 @@
 /// `Drive("C:")` denotes `C:/`; `DriveRelative("C:")` preserves the distinct
 /// meaning of `C:work`, whose resolution needs an explicit base on that drive.
 /// A UNC root includes both the server and share: `//server/share/`.
+#derive(Eq)
 priv enum PathRoot {
   Relative
   Posix
@@ -10,7 +11,7 @@ priv enum PathRoot {
   UNC(server~ : String, share~ : String)
   // The root after //?/: a drive, UNC/server/share, or a namespace name.
   Verbatim(String, has_separator~ : Bool)
-} derive(Eq)
+}
 
 ///|
 /// Platform-independent lexical path with `/` separators.
@@ -24,10 +25,11 @@ priv enum PathRoot {
 /// not make otherwise invalid names valid.
 /// See [Linux filename rules](https://man7.org/linux/man-pages/man7/pathname.7.html)
 /// and [path resolution](https://man7.org/linux/man-pages/man7/path_resolution.7.html).
+#derive(Eq)
 pub struct Path {
   priv root : PathRoot
   priv relative : @posix.Path
-} derive(Eq)
+}
 
 ///|
 pub extend Path with Eq::{equal, not_equal}
