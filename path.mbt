@@ -28,7 +28,7 @@ priv enum PathRoot {
 #derive(Eq)
 pub struct Path {
   priv root : PathRoot
-  priv relative : @posix.Path
+  priv relative : String
 }
 
 ///|
@@ -122,8 +122,7 @@ pub fn Path::from_windows(input : String) -> Path {
   guard !input.has_prefix("\\\\?\\") else {
     return Path(input.replace_all(old="\\", new="/"))
   }
-  let normalized = Show::to_string(@win32.Path(input).normalize())
-  Path::Path(normalized.replace_all(old="\\", new="/"))
+  Path(normalize_windows_input(input))
 }
 
 ///|
@@ -154,20 +153,28 @@ pub fn Path::to_windows(self : Path) -> String {
 }
 
 ///|
-/// Normalize only the relative portion. A synthetic POSIX root prevents
-/// `..` from escaping an absolute root, including a drive or UNC share.
-/// Verbatim paths retain their components without normalization.
+fn normalize_components(path : String, rooted : Bool) -> String {
+  let parts : Array[StringView] = []
+  for part in path.split("/") {
+    match part {
+      "" | "." => ()
+      ".." if parts is [.., last] && last != ".." => ignore(parts.pop())
+      ".." if rooted => ()
+      _ => parts.push(part)
+    }
+  }
+  parts.join("/")
+}
+
+///|
 fn Path::from_parts(root : PathRoot, relative : String) -> Path {
-  guard !(root is Verbatim(_, ..)) else {
-    return { root, relative: Path(relative), }
+  if root is Verbatim(_, ..) {
+    { root, relative, }
+  } else {
+    let rooted = !(root is (Relative | DriveRelative(_))) ||
+      relative.has_prefix("/")
+    { root, relative: normalize_components(relative, rooted), }
   }
-  let normalized = match root {
-    Relative | DriveRelative(_) => @posix.Path(relative).normalize()
-    _ => @posix.Path("/" + relative).normalize()
-  }
-  let relative = Show::to_string(normalized).trim(chars="/").to_owned()
-  guard relative != "." else { return { root, relative: Path(""), } }
-  { root, relative: Path(relative), }
 }
 
 ///|
@@ -176,19 +183,19 @@ fn Path::from_parts(root : PathRoot, relative : String) -> Path {
 /// parsed components without further normalization.
 /// A nonempty child adds a root separator if the verbatim base lacks one.
 pub fn Path::join(self : Path, other : Path) -> Path {
-  guard self.root is Verbatim(root, ..) else {
-    let relative = self.relative.join(other.relative)
-    return Path::from_parts(self.root, Show::to_string(relative))
-  }
-  let left = Show::to_string(self.relative)
-  let right = Show::to_string(other.relative)
+  let left = self.relative
+  let right = other.relative
   guard !right.is_empty() else { return self }
   let relative = if left.is_empty() || left.has_suffix("/") {
     left + right
   } else {
     left + "/" + right
   }
-  Path::from_parts(Verbatim(root, has_separator=true), relative)
+  match self.root {
+    Verbatim(root, ..) =>
+      Path::from_parts(Verbatim(root, has_separator=true), relative)
+    root => Path::from_parts(root, relative)
+  }
 }
 
 ///|
@@ -232,11 +239,10 @@ pub fn Path::resolve(self : Path, other : Path) -> Path raise ResolveError {
 /// components remain. Consume those without normalizing the verbatim base.
 fn Path::resolve_relative(self : Path, other : Path) -> Path {
   guard self.root is Verbatim(_, ..) else { return self / other }
-  let relative = Show::to_string(other.relative)
-  for base = self, tail = relative[:] {
+  for base = self, tail = other.relative[:] {
     guard tail != ".." else { break base.dirname() }
     guard tail.strip_prefix("../") is Some(rest) else {
-      break base.join({ ..other, relative: Path(tail.to_owned()), })
+      break base.join({ ..other, relative: tail.to_owned(), })
     }
     continue base.dirname(), rest
   }
@@ -245,18 +251,57 @@ fn Path::resolve_relative(self : Path, other : Path) -> Path {
 ///|
 /// Return the parent, stopping at POSIX, drive, and UNC share roots.
 pub fn Path::dirname(self : Path) -> Path {
-  guard !(self.root is Verbatim(_, ..)) else {
-    guard !Show::to_string(self.relative).is_empty() else { return self }
-    let rooted = @posix.Path("/" + Show::to_string(self.relative))
-    let parent = Show::to_string(rooted.dirname())
-    return Path::from_parts(self.root, parent[1:].to_owned())
+  let tail = self.relative.trim_end(chars="/")
+  let parent = match tail.rev_find("/") {
+    Some(0) => "/"
+    Some(i) => tail[:i].to_owned()
+    None => ""
   }
-  Path::from_parts(self.root, Show::to_string(self.relative.dirname()))
+  { ..self, relative: parent, }
+}
+
+///|
+fn basename_view(path : Path) -> StringView {
+  let tail = path.relative.trim_end(chars="/")
+  tail.rev_split_once("/").map_or(tail, pair => pair.1)
 }
 
 ///|
 pub fn Path::basename(self : Path) -> String {
-  self.relative.basename().to_owned()
+  basename_view(self).to_owned()
+}
+
+///|
+fn split_extension(path : Path) -> (StringView, StringView) {
+  let name = basename_view(path)
+  guard name != ".." && name.rev_find(".") is Some(i) && i > 0 else {
+    return (name, "")
+  }
+  (name[:i], name[i:])
+}
+
+///|
+/// Includes the final dot for `file.`; a leading dot alone is not an extension.
+pub fn Path::extname(self : Path) -> String {
+  split_extension(self).1.to_owned()
+}
+
+///|
+pub fn Path::stem(self : Path) -> String {
+  split_extension(self).0.to_owned()
+}
+
+///|
+pub fn Path::is_absolute(self : Path) -> Bool {
+  !(self.root is (Relative | DriveRelative(_)))
+}
+
+///|
+/// A separatorless verbatim namespace names the volume/device, not its root directory.
+pub fn Path::is_root(self : Path) -> Bool {
+  self.is_absolute() &&
+  self.relative.is_empty() &&
+  !(self.root is Verbatim(_, has_separator=false))
 }
 
 ///|
@@ -267,7 +312,7 @@ pub fn Path::basename(self : Path) -> String {
 /// [filename rules](https://man7.org/linux/man-pages/man7/pathname.7.html),
 /// [path resolution](https://man7.org/linux/man-pages/man7/path_resolution.7.html).
 pub impl Show for Path with fn to_string(self) {
-  let relative = Show::to_string(self.relative)
+  let relative = self.relative
   match self.root {
     Relative => {
       guard !relative.is_empty() else { "." }

@@ -1,3 +1,3 @@
 # uniform-path
 
-Cross-platform paths with consistent / separators.
+Cross-platform paths with consistent `/` separators.
